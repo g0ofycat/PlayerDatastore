@@ -1,6 +1,12 @@
 # Project place file
 /PlayerDatastore.rbxlx
 
+# Wally dependencies (installed via `wally install`)
+/Packages/*
+!/Packages/Fusion/
+
 # Roblox Studio lock files
 /*.rbxlx.lock
 /*.rbxl.lock
+
+sourcemap.json
