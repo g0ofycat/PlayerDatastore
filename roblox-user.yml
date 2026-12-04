@@ -1,0 +1,6 @@
+# Selene 0.32 does not yet know about Roblox's User datatype.
+# Extend the bundled Roblox standard library so `User.fromId()` is recognized.
+---
+globals:
+  User:
+    any: true

@@ -28,7 +28,7 @@ export type SnapshotEntry = {
 	Key: string? -- // DataStore key holding the full entry
 }
 
-export type MetadataSnapshotEntry = { Key: string, Timestamp: number }
+export type MetadataSnapshotEntry = { Key: string, Timestamp: number, IsNew: boolean? }
 
 export type SessionEntry = { JobID: string, Timestamp: number }
 

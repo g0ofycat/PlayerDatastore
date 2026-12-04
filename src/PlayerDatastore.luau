@@ -259,6 +259,23 @@ local function findShardedPath(data: { [any]: any }, valueName: string): string?
 	return deepestPath
 end
 
+-- getRemainingPath(): Removes a path prefix, returning the remaining path
+-- @param path: string
+-- @param prefix: string
+-- @return: string
+local function getRemainingPath(path: string, prefix: string): string
+	if prefix == "" then return path end
+	if path == prefix then return "" end
+	if path:sub(1, #prefix) ~= prefix then return path end
+
+	local remainder = path:sub(#prefix + 1)
+	if remainder:sub(1, 1) == "." then
+		return remainder:sub(2)
+	end
+
+	return remainder
+end
+
 --=========================
 -- // PRIVATE YIELD API
 --=========================
@@ -432,39 +449,43 @@ local function saveMetaData(user_id: number, player_name: string): boolean
 	local existing = PlayerDatastore.MetaData[user_id]
 	if not existing then return false end
 
-    local updated: Types.MetaData = {
-        LastSaved = os.time(),
-        ServerId = game.JobId,
-        SaveCount = existing.SaveCount + 1,
-        FirstJoined = existing.FirstJoined,
-        TotalPlaytime = existing.TotalPlaytime + (os.time() - (existing._SessionStart or os.time())),
-		DataVersion = existing.DataVersion,
-        _SessionStart = existing._SessionStart
-    }
+	local now = os.time()
+	local sessionStart = existing._SessionStart or now
 
-    local toPersist = {
-        LastSaved = updated.LastSaved,
-        ServerId = updated.ServerId,
-        SaveCount = updated.SaveCount,
-        FirstJoined = updated.FirstJoined,
-        TotalPlaytime = updated.TotalPlaytime,
-        DataVersion = updated.DataVersion
-    }
+	local updated: Types.MetaData = {
+		LastSaved = now,
+		ServerId = game.JobId,
+		SaveCount = existing.SaveCount + 1,
+		FirstJoined = existing.FirstJoined,
+		TotalPlaytime = existing.TotalPlaytime + (now - sessionStart),
+		DataVersion = existing.DataVersion,
+		_SessionStart = now
+	}
+
+	local toPersist = {
+		LastSaved = updated.LastSaved,
+		ServerId = updated.ServerId,
+		SaveCount = updated.SaveCount,
+		FirstJoined = updated.FirstJoined,
+		TotalPlaytime = updated.TotalPlaytime,
+		DataVersion = updated.DataVersion,
+		_SessionStart = updated._SessionStart
+	}
 
 	local encoded = HttpService:JSONEncode(toPersist)
 	if #encoded > 4 * 1024 * 1024 then
 		error("saveMetaData(): Metadata size exceeds Roblox 4 MB DataStore limit")
 	end
 
-    local success = pcall(function()
+	local success = pcall(function()
 		PlayerMetaDataStore:SetAsync(getMetaKey(user_id), encoded)
-    end)
+	end)
 
-    if success then
+	if success then
 		PlayerDatastore.MetaData[user_id] = updated
-    else
+	else
 		warn("saveMetaData(): Failed to persist metadata for", player_name)
-    end
+	end
 
 	return success
 end
@@ -545,18 +566,28 @@ local function updateSnapshots(user_id: number | string, updater: (snapshots: { 
 			evicted = {}
 			local snapshots: { [string]: Types.SnapshotEntry } = existing and HttpService:JSONDecode(existing) or {}
 			local dataKeys: { [string]: string } = {}
+			local previousKeys: { [string]: string? } = {}
 			for name, entry in snapshots do
+				previousKeys[name] = entry.Key
 				if entry.Key then dataKeys[name] = entry.Key end
 			end
 			snapshots = updater(snapshots)
 
 			local entries: { Types.MetadataSnapshotEntry } = {}
 			for name, entry in snapshots do
-				table.insert(entries, { Key = name, Timestamp = entry.Timestamp })
+				table.insert(entries, {
+					Key = name,
+					Timestamp = entry.Timestamp,
+					IsNew = previousKeys[name] == nil or previousKeys[name] ~= entry.Key,
+				})
 			end
 
 			if #entries > limit then
-				table.sort(entries, function(a: Types.MetadataSnapshotEntry, b: Types.MetadataSnapshotEntry) return a.Timestamp < b.Timestamp end)
+				table.sort(entries, function(a: Types.MetadataSnapshotEntry, b: Types.MetadataSnapshotEntry): boolean
+					if a.Timestamp ~= b.Timestamp then return a.Timestamp < b.Timestamp end
+					if a.IsNew ~= b.IsNew then return not a.IsNew end
+					return a.Key < b.Key
+				end)
 
 				for i = 1, #entries - limit do
 					snapshots[entries[i].Key] = nil
@@ -622,8 +653,15 @@ local function runMigrations(player: Player, data: { [any]: any }, loadedVersion
 	local migrated = deepClone(data)
 	local currentVersion = loadedVersion
 	local didMigrate = false
+	local visited: { [string]: boolean } = {}
 
 	while currentVersion ~= PlayerDatastore.CurrentVersion do
+		if visited[currentVersion] then
+			warn("runMigrations(): Migration cycle detected at", currentVersion, "; aborting")
+			return data, false
+		end
+		visited[currentVersion] = true
+
 		local entry = PlayerDatastore.Migrations[currentVersion]
 
 		if not entry then
@@ -648,6 +686,11 @@ local function runMigrations(player: Player, data: { [any]: any }, loadedVersion
 		local migrateSuccess, result = pcall(entry.Fn, migrated)
 		if not migrateSuccess then
 			warn("runMigrations(): Migration function threw for", player.Name, ":", result)
+			return data, false
+		end
+
+		if type(result) ~= "table" then
+			warn("runMigrations(): Migration returned", typeof(result), "instead of a table for", player.Name, "; aborting")
 			return data, false
 		end
 
@@ -924,7 +967,7 @@ local function acquireSessionLock(user_id: number): (boolean, Types.SessionLockR
 					if lost or not renewed then
 						PlayerDatastore.SessionLockHeartbeats[user_id] = nil
 						PlayerDatastore.SessionLockLost[user_id] = true
-						local player = Players:GetPlayerByUserId(user_id)
+						local player = Players:GetPlayerByUserId(User.fromId(user_id))
 						if player then
 							warn("acquireSessionLock(): Could not renew session lock for", player.Name)
 							player:Kick("[PlayerDatastore]: Your data session could not be secured. Please rejoin.")
@@ -972,7 +1015,7 @@ end
 
 -- releaseSessionLock(): Releases the session lock for a player
 -- @param user_id: number
-function releaseSessionLock(user_id: number): ()
+local function releaseSessionLock(user_id: number): ()
 	PlayerDatastore.SessionLockHeartbeats[user_id] = nil
 	pcall(function()
 		SessionLockStore:UpdateAsync(getSessionLockKey(user_id), function(existing: Types.SessionEntry?): Types.SessionEntry?
@@ -1321,7 +1364,21 @@ local function saveClaimingDirty(player: Player, userId: number): boolean
 		local wasDirty = PlayerDatastore.DirtyData[userId]
 		PlayerDatastore.DirtyData[userId] = nil
 
-		local saved = if wasDirty then saveData(player, userId) else saveMetaData(userId, player.Name)
+		local saved = false
+		if wasDirty then
+			saved = saveData(player, userId)
+		else
+			local lockStatus = renewSessionLock(userId)
+			if lockStatus == "LOST" then
+				PlayerDatastore.SessionLockLost[userId] = true
+				warn("saveClaimingDirty(): Session lock is owned by another server; refusing metadata save", userId)
+			elseif lockStatus == "ERROR" then
+				warn("saveClaimingDirty(): Could not verify session lock before metadata save", userId)
+			else
+				saved = saveMetaData(userId, player.Name)
+			end
+		end
+
 		if not saved then
 			markDirty(userId)
 			return false
@@ -1349,7 +1406,8 @@ local function flushDirty(max_keys: number?): number
 		["number"] = function(Key: number | string): boolean
 			local userId = Key :: number
 			if not PlayerDatastore.PlayerData[userId] then return true end
-			local player = Players:GetPlayerByUserId(userId)
+			local user = User.fromId(userId)
+			local player = Players:GetPlayerByUserId(user)
 			if not player and PlayerDatastore.SessionLockLost[userId] then
 				PlayerDatastore.PlayerData[userId] = nil
 				PlayerDatastore.MetaData[userId] = nil
@@ -1358,7 +1416,7 @@ local function flushDirty(max_keys: number?): number
 				return true
 			end
 			if not saveData(player, userId) then return false end
-			if not Players:GetPlayerByUserId(userId) then
+			if not Players:GetPlayerByUserId(user) then
 				releaseSessionLock(userId)
 				PlayerDatastore.PlayerData[userId] = nil
 				PlayerDatastore.MetaData[userId] = nil
@@ -1376,7 +1434,18 @@ local function flushDirty(max_keys: number?): number
 	for _, Key in ToProcess do
 		PlayerDatastore.DirtyData[Key] = nil
 
-		if not SaveHandlers[type(Key)](Key) then
+		local handler = SaveHandlers[type(Key)]
+		if not handler then
+			warn("flushDirty(): No save handler for key type", type(Key))
+			PlayerDatastore.DirtyData[Key] = true
+			continue
+		end
+
+		local success, result = pcall(handler, Key)
+		if not success then
+			warn("flushDirty(): Save handler threw for", Key, ":", result)
+			PlayerDatastore.DirtyData[Key] = true
+		elseif not result then
 			PlayerDatastore.DirtyData[Key] = true
 		end
 	end
@@ -1389,9 +1458,13 @@ local function startAutosave(): ()
 	task.spawn(function()
 		while true do
 			task.wait(Config.DATASTORE.AUTOSAVE_INTERVAL)
-			local flushed = flushDirty(Config.DATASTORE.MAX_KEYS_PER_AUTOSAVE)
+			local success, flushed = pcall(flushDirty, Config.DATASTORE.MAX_KEYS_PER_AUTOSAVE)
 
-			print(`startAutosave(): Flushed {flushed} keys`)
+			if success then
+				print(`startAutosave(): Flushed {flushed} keys`)
+			else
+				warn("startAutosave(): flushDirty threw:", flushed)
+			end
 		end
 	end)
 
@@ -1431,7 +1504,7 @@ local function readGlobalLocalFallback(path: string): any
 
     if shardedPath == path then return combined end
 
-    local remainingPath = path:match("^" .. shardedPath:gsub("%.", "%%.") .. "%.(.*)" ) or ""
+    local remainingPath = getRemainingPath(path, shardedPath)
     return resolvePath(combined, remainingPath)
 end
 
@@ -1482,7 +1555,7 @@ end
 -- @param globalFields: { string }: List of global fields to check for sharding
 -- @param shardedFields: { string }: List of sharded fields to set up sharding for
 local function onPlayerAdded(player: Player, data_table: { [any]: any }, globalFields: { string }, shardedFields: { string }): ()
-	if PlayerDatastore.LoadingPlayers[player.UserId] or PlayerDatastore.PlayerData[player.UserId] then
+	if PlayerDatastore.LoadingPlayers[player.UserId] then
 		return
 	end
 
@@ -1490,7 +1563,7 @@ local function onPlayerAdded(player: Player, data_table: { [any]: any }, globalF
 
 	local locked, lockReason = acquireSessionLock(player.UserId)
 
-	if not Players:GetPlayerByUserId(player.UserId) then
+	if not Players:GetPlayerByUserId(player.User) then
 		if locked then releaseSessionLock(player.UserId) end
 		PlayerDatastore.MetaData[player.UserId] = nil
 		cleanupLoadingState(player.UserId)
@@ -1542,7 +1615,7 @@ local function onPlayerAdded(player: Player, data_table: { [any]: any }, globalF
 
 	local data, loadFailed = loadData(player)
 
-	if not Players:GetPlayerByUserId(player.UserId) then
+	if not Players:GetPlayerByUserId(player.User) then
 		releaseSessionLock(player.UserId)
 
 		PlayerDatastore.MetaData[player.UserId] = nil
@@ -1689,7 +1762,12 @@ local function onGlobalSetup(data_table: { [any]: any }, globalFields: { string 
 		globalMeta = HttpService:JSONDecode(raw)
 	end)
 
-	if metaSuccess and globalMeta then
+	if not metaSuccess then
+		warn("onGlobalSetup(): Failed to load global metadata")
+		return false
+	end
+
+	if globalMeta then
 		PlayerDatastore.MetaData[Config.DATASTORE.GLOBAL_DATASTORE_KEY] = globalMeta
 	end
 
@@ -1813,15 +1891,13 @@ function PlayerDatastore.Init(data_table: { [any]: any }, presets: Types.PresetO
 	PlayerDatastore.Presets = presets
 
 	if signal_ops then
-		for _, signal_name in signal_ops do
-			local Signal_R = Signal.new()
-			local Connection_R = Signal.connect(Signal_R, signal_ops["OnRead"])
+		local Signal_R = Signal.new()
+		local Connection_R = Signal.connect(Signal_R, signal_ops.OnRead)
 
-			local Signal_W = Signal.new()
-			local Connection_W = Signal.connect(Signal_W, signal_ops["OnWrite"])
+		local Signal_W = Signal.new()
+		local Connection_W = Signal.connect(Signal_W, signal_ops.OnWrite)
 
-			PlayerDatastore.SignalManager = { Signal_R = Signal_R, Connection_R = Connection_R, Signal_W = Signal_W, Connection_W = Connection_W }
-		end
+		PlayerDatastore.SignalManager = { Signal_R = Signal_R, Connection_R = Connection_R, Signal_W = Signal_W, Connection_W = Connection_W }
 	end
 
 	local shardedFields: { string } = presets and presets.ShardedFields or {}
@@ -1842,7 +1918,8 @@ function PlayerDatastore.Init(data_table: { [any]: any }, presets: Types.PresetO
 	Players.PlayerRemoving:Connect(function(player)
 		PlayerDatastore.LoadingPlayers[player.UserId] = nil
 
-		local saved = saveClaimingDirty(player, player.UserId)
+		local saveOk, saveResult = pcall(saveClaimingDirty, player, player.UserId)
+		local saved = saveOk and saveResult == true
 
 		if saved then
 			releaseSessionLock(player.UserId)
@@ -1852,7 +1929,11 @@ function PlayerDatastore.Init(data_table: { [any]: any }, presets: Types.PresetO
 			PlayerDatastore.PendingShardRemovals[player.UserId] = nil
 		else
 			markDirty(player.UserId)
-			warn("PlayerRemoving: Retaining unsaved data for retry", player.Name)
+			if saveOk then
+				warn("PlayerRemoving: Retaining unsaved data for retry", player.Name)
+			else
+				warn("PlayerRemoving: Save threw for", player.Name, ":", saveResult)
+			end
 		end
 
 		cleanupLoadingState(player.UserId)
@@ -1869,12 +1950,16 @@ function PlayerDatastore.Init(data_table: { [any]: any }, presets: Types.PresetO
 					return
 				end
 
-				local saved = saveClaimingDirty(player, userId)
+				local saveOk, saveResult = pcall(saveClaimingDirty, player, userId)
+				local saved = saveOk and saveResult == true
 
 				if saved then
 					releaseSessionLock(userId)
 				else
 					markDirty(userId)
+					if not saveOk then
+						warn("BindToClose: Save threw for", player.Name, ":", saveResult)
+					end
 				end
 
 				cleanupWriteQueues(userId)
@@ -1958,10 +2043,7 @@ function PlayerDatastore.Read(player: Player, table_path: string): { [any]: any 
 			return combined
 		end
 
-		local remainingPath = table_path:match(
-			"^" .. shardedPath:gsub("%.", "%%.") .. "%.(.*)"
-		) or ""
-
+		local remainingPath = getRemainingPath(table_path, shardedPath)
 		return resolvePath(combined, remainingPath)
 	end
 
@@ -1978,50 +2060,55 @@ function PlayerDatastore.Write(player: Player, write: Types.WriteType): ()
 		return
 	end
 
-	local ok = acquireWriteLock(player.UserId)
-	if not ok then return end
-
-	local data = PlayerDatastore.PlayerData[player.UserId]
-	if not data then
-		warn("Write(): No data for player:", player.Name, "; write dropped")
-		releaseWriteLock(player.UserId)
+	if write.path == "" then
+		warn("Write(): Empty path is not supported; write dropped")
 		return
 	end
 
-	local shardedPath = findShardedPath(data, write.path)
-	local prevShardCount = 0
+	local ok = acquireWriteLock(player.UserId)
+	if not ok then return end
 
-	if shardedPath then
-		local shardedTable = resolvePath(data, shardedPath)
-		prevShardCount = shardedTable.count or 0
-		local combined = {}
-		local missingShard = false
+	local shardedPath: string? = nil
 
-		for i = 1, prevShardCount do
-			local shardKey = getShardKey(player.UserId, shardedPath, i)
-			local shardData = PlayerDatastore.ShardData[shardKey]
-
-			if not shardData then
-				missingShard = true
-				break
-			end
-			for k, v in shardData do combined[k] = v end
-		end
-
-		if missingShard then
-			warn("Write(): Missing shard for", player.Name, "; write dropped")
-			releaseWriteLock(player.UserId)
+	local function applyWrite(): ()
+		local data = PlayerDatastore.PlayerData[player.UserId]
+		if not data then
+			warn("Write(): No data for player:", player.Name, "; write dropped")
 			return
 		end
 
-		for i = 1, prevShardCount do
-			PlayerDatastore.ShardData[getShardKey(player.UserId, shardedPath, i)] = nil
+		shardedPath = findShardedPath(data, write.path)
+		local prevShardCount = 0
+
+		if shardedPath then
+			local shardedTable = resolvePath(data, shardedPath)
+			prevShardCount = shardedTable.count or 0
+			local combined = {}
+			local missingShard = false
+
+			for i = 1, prevShardCount do
+				local shardKey = getShardKey(player.UserId, shardedPath, i)
+				local shardData = PlayerDatastore.ShardData[shardKey]
+
+				if not shardData then
+					missingShard = true
+					break
+				end
+				for k, v in shardData do combined[k] = v end
+			end
+
+			if missingShard then
+				warn("Write(): Missing shard for", player.Name, "; write dropped")
+				return
+			end
+
+			for i = 1, prevShardCount do
+				PlayerDatastore.ShardData[getShardKey(player.UserId, shardedPath, i)] = nil
+			end
+
+			setPath(data, shardedPath, combined)
 		end
 
-		setPath(data, shardedPath, combined)
-	end
-
-	local success, failure = pcall(function()
 		local currentValue = resolvePath(data, write.path)
 		if currentValue == nil then
 			error(`Write(): Couldn't find value: {write.path}`)
@@ -2029,27 +2116,28 @@ function PlayerDatastore.Write(player: Player, write: Types.WriteType): ()
 
 		local newValue = write.transform(currentValue)
 		setPath(data, write.path, newValue)
-	end)
 
-	if not success then
-		warn("Write(): Failed to apply transform for", player.Name, ":", failure)
+		markDirty(player.UserId)
 
 		if shardedPath then
 			PlayerDatastore.Shard(player, shardedPath, true)
 		end
 
-		releaseWriteLock(player.UserId)
-		return
+		if PlayerDatastore.SignalManager then
+			Signal.fire(PlayerDatastore.SignalManager["Signal_W"], write.path)
+		end
 	end
 
-	markDirty(player.UserId)
+	local success, failure = pcall(applyWrite)
+	if not success then
+		warn("Write(): Failed to apply write for", player.Name, ":", failure)
 
-	if shardedPath then
-		PlayerDatastore.Shard(player, shardedPath, true)
-	end
-
-	if PlayerDatastore.SignalManager then
-		Signal.fire(PlayerDatastore.SignalManager["Signal_W"], write.path)
+		if shardedPath then
+			local reshardSuccess, reshardFailure = pcall(PlayerDatastore.Shard, player, shardedPath, true)
+			if not reshardSuccess then
+				warn("Write(): Failed to restore sharding for", player.Name, ":", reshardFailure)
+			end
+		end
 	end
 
 	releaseWriteLock(player.UserId)
@@ -2276,8 +2364,13 @@ end
 -- @return: { [string]: any } | any
 function PlayerDatastore.GetShardData(player: Player, key: string?): { [string]: any } | any
 	yieldPlayerData(player.UserId)
-	local shard = key and PlayerDatastore.ShardData[key] or PlayerDatastore.ShardData
-	return deepClone(shard)
+
+	if not key then
+		return deepClone(PlayerDatastore.ShardData)
+	end
+
+	local shard = PlayerDatastore.ShardData[key]
+	return if shard then deepClone(shard) else nil
 end
 
 -- GetGlobalData(): Gets the global data
@@ -2503,5 +2596,16 @@ task.delay(Config.DATASTORE.INIT_YIELD_TIME, function()
 
 	cleanupGlobalDataWaiters()
 end)
+
+-- // Private hooks used by the test suite to exercise internal save/migration paths synchronously
+PlayerDatastore._flushDirty = flushDirty
+PlayerDatastore._runMigrations = runMigrations
+PlayerDatastore._saveMetaData = saveMetaData
+PlayerDatastore._saveClaimingDirty = saveClaimingDirty
+PlayerDatastore._onPlayerAdded = onPlayerAdded
+PlayerDatastore._onGlobalSetup = onGlobalSetup
+PlayerDatastore._updateSnapshots = updateSnapshots
+PlayerDatastore._releaseSessionLock = releaseSessionLock
+PlayerDatastore._acquireSessionLock = acquireSessionLock
 
 return PlayerDatastore
