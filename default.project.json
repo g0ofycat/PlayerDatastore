@@ -1,18 +1,18 @@
 {
-  "name": "PlayerDatastore",
-  "tree": {
-    "$className": "DataModel",
+	"name": "PlayerDatastore",
+	"tree": {
+		"$className": "DataModel",
 
-    "ServerStorage": {
-      "PlayerDatastore": {
-        "$path": "src"
-      }
-    },
+		"ServerStorage": {
+			"PlayerDatastore": {
+				"$path": "src"
+			}
+		},
 
-    "ServerScriptService": {
-      "PlayerDatastoreTests": {
-        "$path":"PlayerDatastoreTests.server.luau"
-      }
-    }
-  }
+		"ServerScriptService": {
+			"PlayerDatastoreTests": {
+				"$path":"PlayerDatastoreTests.server.luau"
+			}
+		}
+	}
 }

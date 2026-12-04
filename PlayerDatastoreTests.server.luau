@@ -8,6 +8,22 @@ task.wait(3) -- // short yield to load player
 
 local FirstCapturedPlayer = game.Players:GetPlayers()[1]
 
+local ProfileTemplate = {
+	int = 0,
+	string = "",
+	boolean = false,
+	table = {
+		nested = "",
+	},
+	s_table = {},
+	g_table = {
+		nested = "",
+	},
+	sg_table = {},
+}
+
+type Profile = typeof(ProfileTemplate)
+
 type it_fn = { will: string, should: string, logic: () -> () }
 
 local failed_tests: { [number]: string } = {}
@@ -18,18 +34,20 @@ local current_test = 0
 -- @param options: it_fn
 local function it(options: it_fn): ()
 	print(`TEST {current_test} - It will {options.will}; It should {options.should}`)
-	local success, error_msg = xpcall(options.logic, function(err: string)
-		local traceback = debug.traceback("dbtraceback:", 3)
-		print(traceback)
-		return `{err}\n{traceback}`
-	end)
-	if success then
-		print(`🟩 {current_test} - PASSED`) -- // yes i use emojis in code
-	else
-		failed_tests[current_test] = error_msg :: string
-		error(`🟥 {current_test} - FAILED: {error_msg}`)
-	end
-	current_test += 1
+	local success, error_msg = xpcall(function()
+		options.logic()
+	end, function(err: string)
+	local traceback = debug.traceback("dbtraceback:", 3)
+	print(traceback)
+	return `{err}\n{traceback}`
+end)
+if success then
+	print(`🟩 {current_test} - PASSED`) -- // yes i use emojis in code
+else
+	failed_tests[current_test] = error_msg :: string
+	error(`🟥 {current_test} - FAILED: {error_msg}`)
+end
+current_test += 1
 end
 
 -- waitForDataStore(): Yields so DataStore writes can propagate before the next read
@@ -56,19 +74,7 @@ end
 
 local PlayerDatastore = require(game.ServerStorage.PlayerDatastore.PlayerDatastore)
 
-PlayerDatastore.Init({
-	int = 0,
-	string = "",
-	boolean = false,
-	table = {
-		nested = ""
-	},
-	s_table = {},
-	g_table = {
-		nested = ""
-	},
-	sg_table = {}
-}, {
+PlayerDatastore.Init(ProfileTemplate, {
 	ShardedFields = { "s_table", "sg_table" },
 	GlobalFields = { "g_table", "sg_table" }
 }, {
@@ -103,7 +109,7 @@ it({ will = "turn 'int' to 100", should = "be 100 when reading 'int'", logic = f
 		return 100
 	end})
 
-	local val = PlayerDatastore.Read(FirstCapturedPlayer, "int")
+	local val = PlayerDatastore.Read(FirstCapturedPlayer, "int") :: any
 	assert(val == 100, `Expected int to be 100, got {tostring(val)}`)
 end})
 
@@ -113,7 +119,7 @@ it({ will = "turn 'string' to 'Hello, World!'", should = "be 'Hello, World!' whe
 		return "Hello, World!"
 	end})
 
-	local val = PlayerDatastore.Read(FirstCapturedPlayer, "string")
+	local val = PlayerDatastore.Read(FirstCapturedPlayer, "string") :: any
 	assert(val == "Hello, World!", `Expected string to be 'Hello, World!', got {tostring(val)}`)
 end})
 
@@ -123,7 +129,7 @@ it({ will = "turn 'boolean' to true", should = "be true when reading 'boolean'",
 		return true
 	end})
 
-	local val = PlayerDatastore.Read(FirstCapturedPlayer, "boolean")
+	local val = PlayerDatastore.Read(FirstCapturedPlayer, "boolean") :: any
 	assert(val == true, `Expected boolean to be true, got {tostring(val)}`)
 end})
 
@@ -144,10 +150,13 @@ end})
 
 it({ will = "test the utility function 'GetPlayerData'", should = "return a table with the correct keys", logic = function()
 	local data = PlayerDatastore.GetPlayerData(FirstCapturedPlayer)
-	assert(data.int == 100, `Expected int to be 100, got {tostring(data.int)}`)
-	assert(data.string == "Hello, World!", `Expected string to be 'Hello, World!', got {tostring(data.string)}`)
-	assert(data.boolean == true, `Expected boolean to be true, got {tostring(data.boolean)}`)
-	assert(data.table and data.table.TestKey == "TestValue", "Expected table.TestKey to be 'TestValue'")
+	assert(data ~= nil, "Expected player data to be loaded")
+
+	local profile = data :: Profile
+	assert(profile.int == 100, `Expected int to be 100, got {tostring(profile.int)}`)
+	assert(profile.string == "Hello, World!", `Expected string to be 'Hello, World!', got {tostring(profile.string)}`)
+	assert(profile.boolean == true, `Expected boolean to be true, got {tostring(profile.boolean)}`)
+	assert(profile.table and (profile.table :: any).TestKey == "TestValue", "Expected table.TestKey to be 'TestValue'")
 end})
 
 it({ will = "test the utility function 'GetShardData'", should = "return the shard table and nil for a missing key", logic = function()
@@ -238,11 +247,11 @@ it({ will = "restore a snapshot of 'int' after mutating it", should = "revert 'i
 			return 999
 		end
 	})
-	assert(PlayerDatastore.Read(FirstCapturedPlayer, "int") == 999, "Expected int to be updated to 999")
+	assert((PlayerDatastore.Read(FirstCapturedPlayer, "int") :: any) == 999, "Expected int to be updated to 999")
 
 	-- Restore snapshot
 	PlayerDatastore.RestoreSnapshot("test-snapshot", FirstCapturedPlayer)
-	local val = PlayerDatastore.Read(FirstCapturedPlayer, "int")
+	local val = PlayerDatastore.Read(FirstCapturedPlayer, "int") :: any
 	assert(val == 100, `Expected int to be restored back to 100, got {tostring(val)}`)
 end})
 
@@ -265,7 +274,7 @@ it({ will = "read and write from the nested table", should = "successfully read 
 		end
 	})
 	waitForDataStore()
-	local val = PlayerDatastore.Read(FirstCapturedPlayer, "table['nested']")
+	local val = PlayerDatastore.Read(FirstCapturedPlayer, "table['nested']") :: any
 	assert(val == "NestedValue", "Expected nested value to be 'NestedValue'")
 end})
 
@@ -509,7 +518,7 @@ it({ will = "call GetShardData with a missing shard key", should = "return nil i
 	local found = PlayerDatastore.GetShardData(fake, "test-shard-key")
 	assert(found and found.value == 42, "Expected an existing shard key to return its data")
 
-	local all = PlayerDatastore.GetShardData(fake)
+	local all = PlayerDatastore.GetShardData(fake) :: { [string]: any }
 	assert(all and all["test-shard-key"] and all["test-shard-key"].value == 42, "Expected no key to return every shard")
 
 	PlayerDatastore.ShardData["test-shard-key"] = nil
@@ -541,7 +550,10 @@ end})
 it({ will = "read a sharded path containing regex-special characters", should = "resolve the remaining path literally", logic = function()
 	local userId = -910008
 	local fake = makeFakePlayer(userId, "SpecialPath")
-	local shardedFields = PlayerDatastore.Presets.ShardedFields
+	local presets = PlayerDatastore.Presets
+	assert(presets ~= nil, "Expected presets to be initialized")
+
+	local shardedFields: { string } = presets.ShardedFields :: { string }
 	table.insert(shardedFields, "special+path")
 
 	PlayerDatastore.PlayerData[userId] = {
@@ -549,10 +561,10 @@ it({ will = "read a sharded path containing regex-special characters", should = 
 	}
 	PlayerDatastore.ShardData[`{userId}:special+path:shard:1`] = { value = 42 }
 
-	local value = PlayerDatastore.Read(fake, "special+path.value")
+	local value = PlayerDatastore.Read(fake, "special+path.value") :: any
 	assert(value == 42, `Expected special shard path to resolve to 42, got {tostring(value)}`)
 
-	local whole = PlayerDatastore.Read(fake, "special+path")
+	local whole = PlayerDatastore.Read(fake, "special+path") :: any
 	assert(whole and whole.value == 42, "Expected the shard root to return the combined table")
 
 	table.remove(shardedFields)

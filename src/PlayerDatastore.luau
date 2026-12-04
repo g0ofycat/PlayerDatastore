@@ -838,39 +838,39 @@ local function collectShardWrites(
 	getKey: (path: string, index: number) -> string,
 	resolveVer: (path: string, stub: any) -> (boolean, (number | string)?)
 ): ({ Types.ShardWrite }?, { [string]: any })
-	local writes: { Types.ShardWrite } = {}
-	local stubs: { [string]: any } = {}
+local writes: { Types.ShardWrite } = {}
+local stubs: { [string]: any } = {}
 
-	for _, path in fields do
-		if shouldSkip(path) then continue end
-		local stub = getTable(path)
-		if not isSharded(stub) then continue end
+for _, path in fields do
+	if shouldSkip(path) then continue end
+	local stub = getTable(path)
+	if not isSharded(stub) then continue end
 
-		stubs[path] = stub
+	stubs[path] = stub
 
-		local needsWrite, ver = resolveVer(path, stub)
-		if not needsWrite then continue end
+	local needsWrite, ver = resolveVer(path, stub)
+	if not needsWrite then continue end
 
-		stub.ver = ver
+	stub.ver = ver
 
-		for index = 1, stub.count do
-			local shardKey = getKey(path, index)
-			local shardData = PlayerDatastore.ShardData[shardKey]
-			if not shardData then
-				warn("collectShardWrites(): Missing cached shard", shardKey)
-				return nil, stubs
-			end
-
-			local encodedShard = HttpService:JSONEncode(shardData)
-			if #encodedShard > 4 * 1024 * 1024 then
-				error("collectShardWrites(): Shard exceeds Roblox 4 MB DataStore limit")
-			end
-
-			table.insert(writes, { key = persistKey(shardKey, ver), encoded = encodedShard })
+	for index = 1, stub.count do
+		local shardKey = getKey(path, index)
+		local shardData = PlayerDatastore.ShardData[shardKey]
+		if not shardData then
+			warn("collectShardWrites(): Missing cached shard", shardKey)
+			return nil, stubs
 		end
-	end
 
-	return writes, stubs
+		local encodedShard = HttpService:JSONEncode(shardData)
+		if #encodedShard > 4 * 1024 * 1024 then
+			error("collectShardWrites(): Shard exceeds Roblox 4 MB DataStore limit")
+		end
+
+		table.insert(writes, { key = persistKey(shardKey, ver), encoded = encodedShard })
+	end
+end
+
+return writes, stubs
 end
 
 -- flushShardWrites(): Persists encoded shards (yields)
@@ -1141,25 +1141,25 @@ local function saveGlobalData(): boolean
 
 	local liveData, versions, memoryReadSucceeded = readMemoryGlobal()
 	if not memoryReadSucceeded then return false end
-    local dataToSave = {}
+	local dataToSave = {}
 
-    for _, path in globalFields do
+	for _, path in globalFields do
 		if versions[path] == nil then continue end
 		local value: any = liveData[path]
 
-        if value == nil then continue end
+		if value == nil then continue end
 
-        if table.find(shardedFields, path) and type(value) == "table" then
-            if not isSharded(value) then
+		if table.find(shardedFields, path) and type(value) == "table" then
+			if not isSharded(value) then
 				dropGlobalShardData(path)
 				setGlobalField(PlayerDatastore.GlobalData, path, value)
 				PlayerDatastore.ShardGlobal(path, true)
-            end
+			end
 			dataToSave[path] = resolvePath(PlayerDatastore.GlobalData, path)
-        else
-            dataToSave[path] = value
-        end
-    end
+		else
+			dataToSave[path] = value
+		end
+	end
 
 	local shardWrites = collectShardWrites(
 		shardedFields,
@@ -1487,40 +1487,40 @@ end
 -- @param path: string
 -- @return: any
 local function readGlobalLocalFallback(path: string): any
-    local shardedPath = findShardedPath(PlayerDatastore.GlobalData, path)
-    if not shardedPath then
-        return resolvePath(PlayerDatastore.GlobalData, path)
-    end
+	local shardedPath = findShardedPath(PlayerDatastore.GlobalData, path)
+	if not shardedPath then
+		return resolvePath(PlayerDatastore.GlobalData, path)
+	end
 
-    local tbl = resolvePath(PlayerDatastore.GlobalData, shardedPath)
-    local combined = {}
+	local tbl = resolvePath(PlayerDatastore.GlobalData, shardedPath)
+	local combined = {}
 
-    for i = 1, tbl.count do
-        local shardKey = getShardGlobalKey(shardedPath, i)
-        local shardData = PlayerDatastore.ShardData[shardKey]
+	for i = 1, tbl.count do
+		local shardKey = getShardGlobalKey(shardedPath, i)
+		local shardData = PlayerDatastore.ShardData[shardKey]
 		if not shardData then return nil end
 		for k, v in shardData do combined[k] = v end
-    end
+	end
 
-    if shardedPath == path then return combined end
+	if shardedPath == path then return combined end
 
-    local remainingPath = getRemainingPath(path, shardedPath)
-    return resolvePath(combined, remainingPath)
+	local remainingPath = getRemainingPath(path, shardedPath)
+	return resolvePath(combined, remainingPath)
 end
 
 -- cleanupLoadingState(): Cleans up the loading state for a user, resuming any threads waiting on load
 -- @param user_id: number
 local function cleanupLoadingState(user_id: number): ()
-    PlayerDatastore.LoadingPlayers[user_id] = nil
+	PlayerDatastore.LoadingPlayers[user_id] = nil
 
-    local loadQueue = PlayerDatastore.LoadingQueues[user_id]
-    if loadQueue then
-        for _, thread in loadQueue do
-            task.spawn(thread)
-        end
+	local loadQueue = PlayerDatastore.LoadingQueues[user_id]
+	if loadQueue then
+		for _, thread in loadQueue do
+			task.spawn(thread)
+		end
 
-        PlayerDatastore.LoadingQueues[user_id] = nil
-    end
+		PlayerDatastore.LoadingQueues[user_id] = nil
+	end
 end
 
 -- cleanupWriteQueues(): Resumes any threads waiting on write locks and clears user_id in WriteQueues
@@ -2128,12 +2128,17 @@ function PlayerDatastore.Write(player: Player, write: Types.WriteType): ()
 		end
 	end
 
-	local success, failure = pcall(applyWrite)
+	local success, failure = pcall(function()
+		applyWrite()
+	end)
 	if not success then
 		warn("Write(): Failed to apply write for", player.Name, ":", failure)
 
 		if shardedPath then
-			local reshardSuccess, reshardFailure = pcall(PlayerDatastore.Shard, player, shardedPath, true)
+			local pathToRestore: string = shardedPath
+			local reshardSuccess, reshardFailure = pcall(function()
+				PlayerDatastore.Shard(player, pathToRestore, true)
+			end)
 			if not reshardSuccess then
 				warn("Write(): Failed to restore sharding for", player.Name, ":", reshardFailure)
 			end
@@ -2284,7 +2289,7 @@ end
 -- @param path: The global key or nested path to read
 -- @return: any: The value stored globally
 function PlayerDatastore.ReadGlobal(path: string): any
-    yieldGlobalData()
+	yieldGlobalData()
 
 	if PlayerDatastore.SignalManager then
 		Signal.fire(PlayerDatastore.SignalManager["Signal_R"], path)
@@ -2316,7 +2321,7 @@ function PlayerDatastore.WriteGlobal(write: Types.WriteType): boolean
 	local success, committed, entry = writeMemoryField(field, function(current): Types.MemoryEntry?
 		local base = {}
 		local initialData = (current and current.d) or PlayerDatastore.GlobalData[field]
-        setGlobalField(base, field, initialData)
+		setGlobalField(base, field, initialData)
 
 		local currentValue = resolvePath(base, write.path)
 		if currentValue == nil then
