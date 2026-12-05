@@ -22,10 +22,11 @@ export type MetaData = {
 
 export type SnapshotEntry = {
 	Path: string,
-	Data: { [any]: any }?, -- // nil in the index; stored under its own key
+	Data: any?, -- // nil in the index; stored under its own key
 	Timestamp: number,
 	Version: string,
-	Key: string? -- // DataStore key holding the full entry
+	Key: string?, -- // DataStore key holding the full entry
+	Chunks: number? -- // Number of chunk keys the entry was split across; nil when stored whole
 }
 
 export type MetadataSnapshotEntry = { Key: string, Timestamp: number, IsNew: boolean? }

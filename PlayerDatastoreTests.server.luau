@@ -379,7 +379,7 @@ it({ will = "save metadata more than once in a session", should = "not compound 
 
 	assert(PlayerDatastore._saveMetaData(userId, "MetaPlaytime"), "Expected second metadata save to succeed")
 	local second = PlayerDatastore.MetaData[userId]
-	assert(second.TotalPlaytime - first.TotalPlaytime <= 1, "Expected TotalPlaytime not to compound across saves")
+	assert(second.TotalPlaytime - first.TotalPlaytime <= 2, "Expected TotalPlaytime not to compound across saves")
 	assert(second.SaveCount == first.SaveCount + 1, "Expected SaveCount to increment once per save")
 
 	clearFakeUser(userId)

@@ -173,6 +173,7 @@ The rest of the API is self-explanatory:
 -- @param enable: Whether to enable it
 -- @note: Disabling while having a sharded table will result in all of the tables combining, likely leading to errors
 -- @note: The first entry will always be put, no matter how large it is, subsequent data will be sharded
+-- @note: DataStore keys over `Config.DATASTORE.MAX_DATASTORE_KEY_LENGTH` are rejected instead of being transformed
 function PlayerDatastore.Shard(player: Player, table_path: string, enable: boolean): ()
 ```
 

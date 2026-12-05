@@ -24,6 +24,8 @@ PlayerDatastore._initialized = false
 
 PlayerDatastore._globalDataWaiters = {} :: { thread }
 
+PlayerDatastore.ShardDisabled = {} :: { [number]: boolean } -- // [userId][path] = explicitly unsharded for this session
+
 --=========================
 -- // SERVICES
 --=========================
@@ -85,6 +87,17 @@ local function deepClone(tbl: any): any
 	end
 
 	return result
+end
+
+-- assertDataStoreKey(): Rejects keys that exceed Roblox's DataStore key limit
+-- @param key: string
+-- @return: string
+local function assertDataStoreKey(key: string): string
+	if #key > Config.DATASTORE.MAX_DATASTORE_KEY_LENGTH then
+		error(`DataStore key exceeds {Config.DATASTORE.MAX_DATASTORE_KEY_LENGTH} characters: {key}`, 2)
+	end
+
+	return key
 end
 
 -- isSharded(): Checks to see if a table is sharded
@@ -657,7 +670,7 @@ local function runMigrations(player: Player, data: { [any]: any }, loadedVersion
 
 	while currentVersion ~= PlayerDatastore.CurrentVersion do
 		if visited[currentVersion] then
-			warn("runMigrations(): Migration cycle detected at", currentVersion, "; aborting")
+			warn(`runMigrations(): Migration cycle detected at {currentVersion}; aborting`)
 			return data, false
 		end
 		visited[currentVersion] = true
@@ -690,7 +703,7 @@ local function runMigrations(player: Player, data: { [any]: any }, loadedVersion
 		end
 
 		if type(result) ~= "table" then
-			warn("runMigrations(): Migration returned", typeof(result), "instead of a table for", player.Name, "; aborting")
+			warn(`runMigrations(): Migration returned {typeof(result)} instead of a table for {player.Name}; aborting`)
 			return data, false
 		end
 
@@ -716,7 +729,7 @@ end
 -- @param index: number
 -- @return: string
 local function getShardKey(user_id: number, path: string, index: number): string
-	return `{user_id}:{path}:shard:{index}`
+	return assertDataStoreKey(`{user_id}:{path}:shard:{index}`)
 end
 
 -- getShardGlobalKey(): Returns the global shard key for a given path and index
@@ -724,7 +737,7 @@ end
 -- @param index: number
 -- @return: string
 local function getShardGlobalKey(path: string, index: number): string
-	return `global:{path}:shard:{index}`
+	return assertDataStoreKey(`global:{path}:shard:{index}`)
 end
 
 -- stripGlobalFields(): Removes from PlayerData if their name is in GlobalFields
@@ -747,8 +760,8 @@ end
 -- @return: string
 -- @note: A save never overwrites the shards the committed master references, so a crash mid-save leaves the previous save intact
 local function persistKey(shardKey: string, ver: (number | string)?): string
-	if ver == nil then return shardKey end
-	return `{shardKey}:{ver}`
+	if ver == nil then return assertDataStoreKey(shardKey) end
+	return assertDataStoreKey(`{shardKey}:{ver}`)
 end
 
 -- newGeneration(): Random id for one persisted version of a GLOBAL sharded table (several servers can save globals, so slots can't be used)
@@ -1585,7 +1598,7 @@ local function onPlayerAdded(player: Player, data_table: { [any]: any }, globalF
 	end
 
 	if PlayerDatastore.PlayerData[player.UserId] then
-		warn("onPlayerAdded(): PlayerData still present for", player.Name, ". Kicking")
+		warn(`onPlayerAdded(): PlayerData still present for {player.Name}. Kicking`)
 		player:Kick("[PlayerDatastore]: Your previous session is still being saved. Please rejoin in a moment.")
 
 		releaseSessionLock(player.UserId)

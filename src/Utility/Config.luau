@@ -19,6 +19,8 @@ return {
 
 		SHARD_BYTE_LIMIT = 1000000, -- // number: Amount of bytes to intake before starting a new key; (JSON Encoded, Per Char)
 		GLOBAL_SHARD_REMOVAL_GRACE = 120, -- // number: How long a replaced GLOBAL shard version is kept before deletion, so a server that is mid-load of the old master can still finish
+		MAX_DATASTORE_KEY_LENGTH = 50, -- // number: Roblox DataStore key length limit; longer keys are rejected
+		SNAPSHOT_CHUNK_SIZE = 3000000, -- // number: Max bytes per snapshot DataStore key before the payload is split into chunks
 
 		AUTOSAVE_INTERVAL = 30, -- // number: Time in seconds between each autosave
 		MAX_KEYS_PER_AUTOSAVE = 50, -- // number: Max amount of keys to save per autosave
